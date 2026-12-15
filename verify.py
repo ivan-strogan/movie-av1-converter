@@ -52,6 +52,15 @@ def content_duration(probe: dict) -> float:
     return float(probe.get("format", {}).get("duration", 0) or 0)
 
 
+def duration_delta(out_duration: float, *source_durations: float) -> Optional[float]:
+    """
+    Smallest difference between the output duration and any usable source
+    duration, or None when there is no source duration to compare with.
+    """
+    deltas = [abs(out_duration - d) for d in source_durations if d > 0]
+    return min(deltas) if deltas else None
+
+
 def verify(input_path: Path, output_path: Path,
            source_duration: float, source_audio_count: int,
            expected_audio: Optional[list] = None) -> tuple[bool, str]:
@@ -61,7 +70,10 @@ def verify(input_path: Path, output_path: Path,
     Args:
         input_path:          Original source file (used for error messages only).
         output_path:         Converted output file to verify.
-        source_duration:     Duration in seconds from the original ffprobe scan.
+        source_duration:     Duration in seconds from the original ffprobe scan
+                             (container duration). The source is also measured
+                             by its video/audio tracks; the output may match
+                             either.
         source_audio_count:  Number of audio streams in the original file.
         expected_audio:      Planned output tracks (audio.AudioOutputTrack). When
                              given, the output's audio is checked against the plan
@@ -98,14 +110,17 @@ def verify(input_path: Path, output_path: Path,
     # ── 2. Duration check ─────────────────────────────────────────────────
     out_duration = content_duration(probe)
 
-    if source_duration > 0:
-        delta = abs(out_duration - source_duration)
-        if delta > config.DURATION_TOLERANCE_SECS:
-            return False, (
-                f"Duration mismatch: source={source_duration:.2f}s "
-                f"output={out_duration:.2f}s delta={delta:.2f}s "
-                f"(tolerance={config.DURATION_TOLERANCE_SECS}s)"
-            )
+    # A subtitle cue running past the audio stretches the container duration,
+    # so the source is measured by its video/audio tracks too (see content_duration).
+    src_probe = _ffprobe(input_path)
+    src_content = content_duration(src_probe) if src_probe else 0.0
+    delta = duration_delta(out_duration, source_duration, src_content)
+    if delta is not None and delta > config.DURATION_TOLERANCE_SECS:
+        return False, (
+            f"Duration mismatch: source={source_duration:.2f}s "
+            f"(tracks {src_content:.2f}s) output={out_duration:.2f}s "
+            f"delta={delta:.2f}s (tolerance={config.DURATION_TOLERANCE_SECS}s)"
+        )
 
     # ── 4. Audio streams ──────────────────────────────────────────────────
     out_audio = [s for s in streams if s.get("codec_type") == "audio"]

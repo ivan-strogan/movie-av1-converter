@@ -56,5 +56,21 @@ class TestContentDuration(unittest.TestCase):
         self.assertEqual(verify._tag_seconds(None), 0.0)
 
 
+class TestDurationDelta(unittest.TestCase):
+    def test_subtitle_stretched_container_still_matches_by_tracks(self):
+        # container 10952.74 (subtitle), tracks 10951.503, output 10951.50
+        self.assertAlmostEqual(verify.duration_delta(10951.50, 10952.74, 10951.503), 0.003, places=3)
+
+    def test_matches_container_when_tracks_differ(self):
+        self.assertAlmostEqual(verify.duration_delta(100.0, 100.2, 90.0), 0.2, places=3)
+
+    def test_real_mismatch_still_reported(self):
+        self.assertAlmostEqual(verify.duration_delta(50.0, 100.0, 99.0), 49.0, places=3)
+
+    def test_no_usable_source_duration(self):
+        self.assertIsNone(verify.duration_delta(50.0, 0.0, 0.0))
+        self.assertIsNone(verify.duration_delta(50.0))
+
+
 if __name__ == "__main__":
     unittest.main()
