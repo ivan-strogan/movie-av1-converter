@@ -7,6 +7,7 @@ Status lifecycle:
   pending → skipped
 """
 
+import math
 import shutil
 import socket
 import sqlite3
@@ -282,6 +283,21 @@ def get_flagged():
         conn.close()
 
 
+def next_crf_floor(crf_used: Optional[int], ratio: float) -> Optional[int]:
+    """
+    CRF the next attempt must start at after an encode that came out too large,
+    from the CRF it used and the output/input size ratio it ended at.
+
+    File size scales ~2^(-CRF/6), so the step is 6 * log2(ratio / target),
+    at least +1, capped at CRF_MAX. Returns None when the previous CRF is
+    unknown (no floor), or when it was already CRF_MAX (nothing higher to try).
+    """
+    if not crf_used or crf_used >= config.CRF_MAX:
+        return None
+    step = max(1, round(6.0 * math.log2(ratio / config.PROBE_TARGET_RATIO)))
+    return min(crf_used + step, config.CRF_MAX)
+
+
 def reset_poor_ratio(threshold: float) -> list[str]:
     """
     Find done files whose output/input ratio exceeds the threshold for their
@@ -289,12 +305,16 @@ def reset_poor_ratio(threshold: float) -> list[str]:
 
     Low-bitrate sources are already compressed, so a higher ratio is
     acceptable. Thresholds come from config.RECONVERT_THRESHOLD_TIERS.
+
+    crf_used and output_size are kept: they are the starting point for the next
+    attempt (see next_crf_floor), which overwrites crf_used when it finishes.
+    A file that already used CRF_MAX is left done: a higher CRF is not possible.
     Returns the list of input_paths that were reset.
     """
     conn = _connect()
     try:
         rows = conn.execute("""
-            SELECT input_path, input_size, duration_secs,
+            SELECT input_path, input_size, duration_secs, crf_used,
                    ROUND(output_size * 1.0 / input_size, 3) as ratio
             FROM conversions
             WHERE status = 'done'
@@ -319,6 +339,8 @@ def reset_poor_ratio(threshold: float) -> list[str]:
                     break
 
             if ratio > file_threshold:
+                if row["crf_used"] and row["crf_used"] >= config.CRF_MAX:
+                    continue
                 to_reset.append(row["input_path"])
 
         for path in to_reset:
@@ -327,10 +349,7 @@ def reset_poor_ratio(threshold: float) -> list[str]:
                 SET status      = 'pending',
                     started_at  = NULL,
                     completed_at = NULL,
-                    error_message = NULL,
-                    output_size = NULL,
-                    crf_used    = NULL,
-                    encode_secs = NULL
+                    error_message = NULL
                 WHERE input_path = ?
             """, (path,))
 

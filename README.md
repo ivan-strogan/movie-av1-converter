@@ -67,6 +67,8 @@ Codec offsets are then applied on top (e.g. HEVC/AV1 sources get +6 since they a
 
 The probe pass can only raise the CRF from this starting value, never lower it.
 
+**Re-queued files go higher.** A finished file whose output is too large for its source (see `RECONVERT_THRESHOLD`) is re-queued at startup, and its row keeps `crf_used` and `output_size`. The next encode starts at the higher of the bitrate-based CRF and `crf_used` plus a step sized from how far over target the output was (`6 * log2(ratio / PROBE_TARGET_RATIO)`, at least +1), so it never repeats a CRF that already failed. When that encode finishes, `crf_used` is replaced with the new value, and the next re-queue builds on that. A file that already used `CRF_MAX` is not re-queued again. A forced `--reconvert` clears both fields, so it starts from the bitrate-based CRF.
+
 ---
 
 ## Usage

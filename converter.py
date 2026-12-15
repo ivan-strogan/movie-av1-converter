@@ -69,6 +69,9 @@ def convert(row, dry_run: bool = False, audio_lang: str = "",
     duration_secs = (float(row["duration_secs"] or 0) or
                      float(_probe_fmt.get("duration", 0) or 0))
     crf           = crf_for_source(source_codec, input_size, duration_secs)
+    prev_crf      = row["crf_used"]
+    base_crf      = crf
+    crf           = start_crf(base_crf, prev_crf, row["output_size"], input_size)
 
     resolution    = (f"{_probe_video['width']}x{_probe_video['height']}"
                      if _probe_video.get("width") else "unknown")
@@ -117,7 +120,10 @@ def convert(row, dry_run: bool = False, audio_lang: str = "",
           f"{bitrate_kbps} kbps  "
           f"{input_mb:.0f} MB  "
           f"{dur_min}min  "
-          f"starting CRF={crf}",
+          f"starting CRF={crf}"
+          + (f" (last attempt at CRF {prev_crf} was too large; "
+             f"bitrate-based start was {base_crf})"
+             if crf > base_crf else ""),
           flush=True)
     print(f"  Frame rate: {framerate.describe(src_fps, fps_target)}", flush=True)
 
@@ -177,6 +183,18 @@ def convert(row, dry_run: bool = False, audio_lang: str = "",
 
 
 # ── Command builder ───────────────────────────────────────────────────────────
+
+def start_crf(base_crf: int, prev_crf, prev_output_size, input_size: int) -> int:
+    """
+    Starting CRF for a job. A re-queued poorly-compressed file still has the CRF
+    and output size of its last attempt: start above that CRF rather than repeat
+    it. Otherwise (never converted, or forced --reconvert) use the bitrate-based CRF.
+    """
+    if not (prev_crf and prev_output_size and input_size):
+        return base_crf
+    floor = db.next_crf_floor(prev_crf, prev_output_size / input_size)
+    return max(base_crf, floor) if floor else base_crf
+
 
 def crf_for_source(codec: str, input_size: int, duration_secs: float) -> int:
     """
