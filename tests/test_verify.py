@@ -72,5 +72,29 @@ class TestDurationDelta(unittest.TestCase):
         self.assertIsNone(verify.duration_delta(50.0))
 
 
+class TestPacketsEnd(unittest.TestCase):
+    def test_last_packet_end(self):
+        csv = "8177.830000,0.041000\n8177.872000,0.041000\n8177.913000,0.041000\n"
+        self.assertAlmostEqual(verify.packets_end(csv), 8177.954, places=3)
+
+    def test_uses_latest_even_if_out_of_order(self):
+        self.assertAlmostEqual(verify.packets_end("10.0,0.04\n10.08,0.04\n10.04,0.04\n"), 10.12, places=3)
+
+    def test_missing_duration_and_junk_lines(self):
+        self.assertAlmostEqual(verify.packets_end("5.0,N/A\n\nnot,a,packet\n6.5\n"), 6.5, places=3)
+
+    def test_empty(self):
+        self.assertEqual(verify.packets_end(""), 0.0)
+
+    def test_dropped_audio_track_case(self):
+        # container 8179.008 (dropped track), tracks fall back to container,
+        # video really ends 8177.954, output 8177.95
+        d = verify.duration_delta(8177.95, 8179.008, 8179.008, 8177.954)
+        self.assertAlmostEqual(d, 0.004, places=3)
+
+    def test_truncated_video_still_fails(self):
+        self.assertGreater(verify.duration_delta(8100.0, 8179.008, 8179.008, 8177.954), 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()
