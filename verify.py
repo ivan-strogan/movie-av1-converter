@@ -52,6 +52,43 @@ def content_duration(probe: dict) -> float:
     return float(probe.get("format", {}).get("duration", 0) or 0)
 
 
+def packets_end(csv_text: str) -> float:
+    """End time of the last packet in 'pts_time,duration_time' csv lines (0 if none)."""
+    end = 0.0
+    for line in csv_text.splitlines():
+        parts = line.strip().split(",")
+        try:
+            pts = float(parts[0])
+        except (ValueError, IndexError):
+            continue
+        try:
+            dur = float(parts[1])
+        except (ValueError, IndexError):
+            dur = 0.0
+        end = max(end, pts + dur)
+    return end
+
+
+def video_end(path: Path, container_duration: float) -> float:
+    """
+    Where the first video stream really ends: the end of its last packet, read
+    from the end of the file. 0.0 if it cannot be read. Unlike the
+    container duration, this ignores audio/subtitle tracks that outlast the film.
+    """
+    if container_duration <= 0:
+        return 0.0
+    start = max(container_duration - 30.0, 0.0)
+    cmd = [config.FFPROBE_BIN, "-v", "error", "-select_streams", "v:0",
+           "-read_intervals", f"{start:.3f}%",
+           "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0",
+           str(path)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except (subprocess.TimeoutExpired, OSError):
+        return 0.0
+    return packets_end(r.stdout) if r.returncode == 0 else 0.0
+
+
 def duration_delta(out_duration: float, *source_durations: float) -> Optional[float]:
     """
     Smallest difference between the output duration and any usable source
@@ -110,15 +147,18 @@ def verify(input_path: Path, output_path: Path,
     # ── 2. Duration check ─────────────────────────────────────────────────
     out_duration = content_duration(probe)
 
-    # A subtitle cue running past the audio stretches the container duration,
-    # so the source is measured by its video/audio tracks too (see content_duration).
+    # A subtitle cue or a dropped audio track running past the film stretches
+    # the container duration, so the source is also measured by its video/audio
+    # tracks (content_duration) and by where its video really ends.
     src_probe = _ffprobe(input_path)
     src_content = content_duration(src_probe) if src_probe else 0.0
-    delta = duration_delta(out_duration, source_duration, src_content)
+    src_video_end = video_end(input_path, source_duration or src_content)
+    delta = duration_delta(out_duration, source_duration, src_content, src_video_end)
     if delta is not None and delta > config.DURATION_TOLERANCE_SECS:
         return False, (
             f"Duration mismatch: source={source_duration:.2f}s "
-            f"(tracks {src_content:.2f}s) output={out_duration:.2f}s "
+            f"(tracks {src_content:.2f}s, video end {src_video_end:.2f}s) "
+            f"output={out_duration:.2f}s "
             f"delta={delta:.2f}s (tolerance={config.DURATION_TOLERANCE_SECS}s)"
         )
 
